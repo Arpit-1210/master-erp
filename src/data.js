@@ -51,18 +51,20 @@ async function production({ logT, prodT, teamT, sumT }, { from, to }, withWeight
   ]);
   const P = new Map(prods.map(p => [p.id, p])), T = new Map(teams.map(t => [t.id, t]));
   const days = new Map(), byTeam = new Map(), byProd = new Map();
+  const closed = new Set(sums.map(s => s.summary_date));
   let units = 0, weight = 0, value = 0;
   for (const l of logs) {
     const p = P.get(l.product_id), v = entryValue(l.quantity, l.weight, p);
     units += num(l.quantity); weight += num(l.weight); value += v;
     const d = days.get(l.production_date) || { date: l.production_date, units: 0, weight: 0, value: 0 }; d.units += num(l.quantity); d.weight += num(l.weight); d.value += v; days.set(l.production_date, d);
-    const tn = teamName(T.get(l.team_id)), t = byTeam.get(tn) || { name: tn, units: 0, weight: 0, value: 0 }; t.units += num(l.quantity); t.weight += num(l.weight); t.value += v; byTeam.set(tn, t);
+    const tn = teamName(T.get(l.team_id)), t = byTeam.get(tn) || { name: tn, ids: new Set(), units: 0, weight: 0, value: 0, wage: 0, cValue: 0, cWeight: 0 }; t.ids.add(String(l.team_id)); t.units += num(l.quantity); t.weight += num(l.weight); t.value += v; if (closed.has(l.production_date)) { t.cValue += v; t.cWeight += num(l.weight); } byTeam.set(tn, t);
     const pn = p?.name || '—', q = byProd.get(pn) || { name: pn, units: 0, value: 0 }; q.units += num(l.quantity); q.value += v; byProd.set(pn, q);
   }
+  for (const s of sums) for (const tm of (Array.isArray(s.teams) ? s.teams : [])) for (const t of byTeam.values()) if (t.ids.has(String(tm.team_id))) { t.wage += num(tm.wage); break; }
   const wage = sums.reduce((s, x) => s + num(x.wage), 0), closedValue = sums.reduce((s, x) => s + num(x.value), 0);
   return { units, weight, value, wage, labourPct: closedValue > 0 ? (wage / closedValue) * 100 : 0, closedDays: sums.length,
     days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)),
-    teams: [...byTeam.values()].sort((a, b) => sortTeam(a.name, b.name)),
+    teams: [...byTeam.values()].sort((a, b) => sortTeam(a.name, b.name)), closedValue,
     products: [...byProd.values()].sort((a, b) => b.value - a.value).slice(0, 8), withWeight };
 }
 export const moulding = r => production({ logT: 'production_log', prodT: 'products', teamT: 'teams', sumT: 'daily_summary' }, r, true);
@@ -139,6 +141,51 @@ export const APPS = [
   { id: 'finishing', name: 'Finishing', icon: '🎨', url: 'https://finishing-lite.onrender.com', load: finishing, color: '#7c3aed', blurb: 'Units & value finished' },
   { id: 'transfer', name: 'Unit Transfer', icon: '🚚', url: 'https://unit-transfer.onrender.com', load: transfers, color: '#0d9488', blurb: 'Goods moved between units' },
   { id: 'parda', name: 'Parda Costing', icon: '🪟', url: 'https://parda-app-l2ir.onrender.com', load: parda, color: '#db2777', blurb: 'Curtain bills by tailors' },
-  { id: 'showroom', name: 'Showroom', icon: '🛍️', url: 'https://showroom-fzhf.onrender.com', link: true, color: '#ea580c', blurb: 'Counter billing & stock' },
+  { id: 'showroom', name: 'Showroom', icon: '🛍️', url: 'https://showroom-fzhf.onrender.com', load: showroom, color: '#ea580c', blurb: 'Counter billing & stock' },
   { id: 'fabric', name: 'Fabric Catalogue', icon: '🧵', url: 'https://fabric-catalogue.onrender.com', link: true, color: '#ca8a04', blurb: 'Designs, shades & stock' },
 ];
+
+// ---------- showroom ----------
+export async function showroom({ from, to }) {
+  const sales = (await fetchAll(() => supabase.from('sr_sales').select('*').gte('sale_date', from).lte('sale_date', to).order('created_at'))).filter(s => !s.voided);
+  const net = s => num(s.total) - num(s.refunded);
+  const mode = new Map(), days = new Map();
+  let total = 0, due = 0;
+  for (const s of sales) {
+    total += net(s);
+    const m = mode.get(s.pay_mode) || { name: s.pay_mode, count: 0, total: 0 }; m.count++; m.total += net(s); mode.set(s.pay_mode, m);
+    if (s.pay_mode === 'Credit') due += Math.max(net(s) - num(s.paid), 0);
+    const x = days.get(s.sale_date) || { date: s.sale_date, units: 0, value: 0 }; x.units++; x.value += net(s); days.set(s.sale_date, x);
+  }
+  const ids = sales.map(s => s.id), items = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await supabase.from('sr_sale_items').select('name,qty,amount').in('sale_id', ids.slice(i, i + 100));
+    if (error) throw error; items.push(...(data || []));
+  }
+  const top = new Map();
+  for (const it of items) { const t = top.get(it.name) || { name: it.name, units: 0, value: 0 }; t.units += num(it.qty); t.value += num(it.amount); top.set(it.name, t); }
+  return { count: sales.length, total, due, avg: sales.length ? total / sales.length : 0, modes: [...mode.values()].sort((a, b) => b.total - a.total),
+    days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)), products: [...top.values()].sort((a, b) => b.value - a.value).slice(0, 8) };
+}
+
+// ---------- product history across Moulding + Finishing ----------
+const nkey = s => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+export async function productNames() {
+  const [a, b] = await Promise.all([fetchAll(() => supabase.from('products').select('id,name')), fetchAll(() => supabase.from('fin_products').select('id,name')).catch(() => [])]);
+  const names = new Map();
+  for (const p of [...a, ...b]) if (!names.has(nkey(p.name))) names.set(nkey(p.name), p.name);
+  return { names: [...names.values()].sort((x, y) => x.localeCompare(y)), mIds: new Map(a.map(p => [p.id, nkey(p.name)])), fIds: new Map(b.map(p => [p.id, nkey(p.name)])), a, b };
+}
+export async function productHistory(pn, name) {
+  const k = nkey(name), mi = pn.a.filter(p => nkey(p.name) === k).map(p => p.id), fi = pn.b.filter(p => nkey(p.name) === k).map(p => p.id);
+  const [mt, ft] = await Promise.all([fetchAll(() => supabase.from('teams').select('*')), fetchAll(() => supabase.from('fin_teams').select('*')).catch(() => [])]);
+  const MT = new Map(mt.map(t => [t.id, teamName(t)])), FT = new Map(ft.map(t => [t.id, teamName(t)]));
+  const get = async (table, ids, sel) => ids.length ? fetchAll(() => supabase.from(table).select(sel).in('product_id', ids).order('production_date', { ascending: false }).order('id')) : [];
+  const [ml, fl] = await Promise.all([get('production_log', mi, 'team_id,quantity,weight,production_date'), get('fin_production_log', fi, 'team_id,quantity,production_date')]);
+  const rows = [
+    ...ml.map(l => ({ date: l.production_date, stage: 'Moulded', team: MT.get(l.team_id) || '—', qty: num(l.quantity), kg: num(l.weight) })),
+    ...fl.map(l => ({ date: l.production_date, stage: 'Finished', team: FT.get(l.team_id) || '—', qty: num(l.quantity), kg: 0 })),
+  ].sort((x, y) => y.date.localeCompare(x.date) || x.stage.localeCompare(y.stage));
+  const m = ml.reduce((s, l) => s + num(l.quantity), 0), f = fl.reduce((s, l) => s + num(l.quantity), 0);
+  return { rows, moulded: m, finished: f, waiting: Math.max(0, m - f) };
+}
