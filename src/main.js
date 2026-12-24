@@ -1,6 +1,6 @@
 import './style.css';
 import { supabase } from './supabase.js';
-import { APPS, range, inr, inrShort, qty, fmtDay, num } from './data.js';
+import { APPS, range, custom, inr, inrShort, qty, fmtDay, num } from './data.js';
 
 const ALLOWED = ['admin@gfpl.com', 'owner@gfpl.com'];
 const app = document.getElementById('app');
@@ -32,15 +32,24 @@ async function enter(session) {
 
 // ---------- data (cached per app+period) ----------
 function load(a) {
-  const key = a.id + '|' + period;
+  const key = a.id + '|' + period + (period === 'custom' ? custom.from + custom.to : '');
   if (!cache.has(key)) cache.set(key, a.load(range(period)).then(v => ({ ok: true, v }), e => ({ ok: false, e: e.message || String(e) })));
   return cache.get(key);
 }
 
 function tabs() {
-  return `<div class="tabs">${[['today', 'Today'], ['7d', 'Last 7 days'], ['month', 'This month']].map(([k, n]) => `<button data-p="${k}" class="${k === period ? 'on' : ''}">${n}</button>`).join('')}</div>`;
+  return `<div class="tabs">${[['today', 'Today'], ['yday', 'Yesterday'], ['7d', 'Last 7 days'], ['month', 'This month'], ['custom', '📅 Pick dates']].map(([k, n]) => `<button data-p="${k}" class="${k === period ? 'on' : ''}">${n}</button>`).join('')}</div>`
+    + (period === 'custom' ? `<div class="datebar"><div><label>From</label><input type="date" id="d-from" value="${custom.from}" max="${new Date().toLocaleDateString('en-CA')}"></div><div><label>To</label><input type="date" id="d-to" value="${custom.to}" max="${new Date().toLocaleDateString('en-CA')}"></div><button class="btn" id="d-go">Show</button></div>` : '');
 }
-function bindTabs() { document.querySelectorAll('.tabs [data-p]').forEach(b => { b.onclick = () => setPeriod(b.dataset.p); }); }
+function bindTabs() {
+  document.querySelectorAll('.tabs [data-p]').forEach(b => { b.onclick = () => setPeriod(b.dataset.p); });
+  const go = document.getElementById('d-go');
+  if (go) go.onclick = () => {
+    const f = document.getElementById('d-from').value, t = document.getElementById('d-to').value;
+    if (!f || !t) return;
+    custom.from = f; custom.to = t; render();
+  };
+}
 const kpi = (label, value, sub = '') => `<div class="kpi"><small>${esc(label)}</small><b>${value}</b>${sub ? `<em>${sub}</em>` : ''}</div>`;
 const fail = e => `<div class="note bad">${/relation|does not exist|permission|denied|42501|PGRST/i.test(e) ? 'No access or not set up for this app yet' : esc(e)}</div>`;
 

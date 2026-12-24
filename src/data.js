@@ -3,12 +3,19 @@ import { supabase } from './supabase.js';
 // ---------- helpers ----------
 export const pad = n => String(n).padStart(2, '0');
 export const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const custom = { from: ymd(new Date()), to: ymd(new Date()) };
 export function range(kind) {
   const t = new Date(), to = ymd(t);
+  if (kind === 'yday') { const y = new Date(t); y.setDate(y.getDate() - 1); const s = ymd(y); return { from: s, to: s, label: 'Yesterday' }; }
+  if (kind === 'custom') {
+    const f = custom.from <= custom.to ? custom.from : custom.to, e = custom.from <= custom.to ? custom.to : custom.from;
+    return { from: f, to: e, label: f === e ? fmtLong(f) : `${fmtLong(f)} – ${fmtLong(e)}` };
+  }
   if (kind === 'today') return { from: to, to, label: 'Today' };
   if (kind === '7d') { const f = new Date(t); f.setDate(f.getDate() - 6); return { from: ymd(f), to, label: 'Last 7 days' }; }
   return { from: `${t.getFullYear()}-${pad(t.getMonth() + 1)}-01`, to, label: 'This month' };
 }
+export const fmtLong = s => { const [y, m, dd] = s.split('-'); return `${+dd} ${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+m - 1]} ${y}`; };
 export const num = v => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 export const inr = n => '₹' + Math.round(num(n)).toLocaleString('en-IN');
 export const inrShort = n => { n = num(n); if (n >= 1e7) return '₹' + (n / 1e7).toFixed(2) + ' Cr'; if (n >= 1e5) return '₹' + (n / 1e5).toFixed(2) + ' L'; return inr(n); };
