@@ -68,6 +68,44 @@ async function production({ logT, prodT, teamT, sumT }, { from, to }, withWeight
 export const moulding = r => production({ logT: 'production_log', prodT: 'products', teamT: 'teams', sumT: 'daily_summary' }, r, true);
 export const finishing = r => production({ logT: 'fin_production_log', prodT: 'fin_products', teamT: 'fin_teams', sumT: 'fin_daily_summary' }, r, false);
 
+// ---------- overall production: moulded -> finished, each piece valued ONCE ----------
+export async function overall({ from, to }) {
+  const [mp, fp, ml, fl] = await Promise.all([
+    fetchAll(() => supabase.from('products').select('*')),
+    fetchAll(() => supabase.from('fin_products').select('*')),
+    fetchAll(() => supabase.from('production_log').select('product_id,quantity,weight,production_date').lte('production_date', to).order('id')),
+    fetchAll(() => supabase.from('fin_production_log').select('product_id,quantity,production_date').lte('production_date', to).order('id')),
+  ]);
+  const MP = new Map(mp.map(p => [p.id, p])), FP = new Map(fp.map(p => [p.id, p]));
+  const key = s => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const R = new Map();
+  const row = (k, name) => { if (!R.has(k)) R.set(k, { name, mBefore: 0, m: 0, mValue: 0, fCum: 0, fRange: 0 }); return R.get(k); };
+  for (const l of ml) {
+    const p = MP.get(l.product_id); if (!p) continue;
+    const r = row(key(p.name), p.name);
+    if (l.production_date < from) r.mBefore += num(l.quantity);
+    else { r.m += num(l.quantity); r.mValue += entryValue(l.quantity, l.weight, p); }
+  }
+  for (const l of fl) {
+    const p = FP.get(l.product_id); if (!p) continue;
+    const r = row(key(p.name), p.name);
+    r.fCum += num(l.quantity);
+    if (l.production_date >= from) r.fRange += num(l.quantity);
+  }
+  const rows = [];
+  const T = { m: 0, mValue: 0, done: 0, doneValue: 0, pend: 0, pendValue: 0, fRange: 0 };
+  for (const r of R.values()) {
+    T.fRange += r.fRange;
+    if (r.m <= 0) continue;
+    const done = Math.min(r.m, Math.max(0, r.fCum - r.mBefore));   // oldest moulded pieces get finished first
+    const avg = r.mValue / r.m, pend = r.m - done;
+    rows.push({ name: r.name, m: r.m, done, pend, value: r.mValue, doneValue: done * avg, pendValue: pend * avg });
+    T.m += r.m; T.mValue += r.mValue; T.done += done; T.doneValue += done * avg; T.pend += pend; T.pendValue += pend * avg;
+  }
+  rows.sort((a, b) => b.value - a.value);
+  return { ...T, rows };
+}
+
 // ---------- unit transfer ----------
 export async function transfers({ from, to }) {
   const rows = await fetchAll(() => supabase.from('ut_transfers').select('*').gte('transfer_date', from).lte('transfer_date', to).order('created_at', { ascending: false }));

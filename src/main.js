@@ -1,6 +1,6 @@
 import './style.css';
 import { supabase } from './supabase.js';
-import { APPS, range, custom, inr, inrShort, qty, fmtDay, num } from './data.js';
+import { APPS, overall, range, custom, inr, inrShort, qty, fmtDay, num } from './data.js';
 
 const ALLOWED = ['admin@gfpl.com', 'owner@gfpl.com'];
 const app = document.getElementById('app');
@@ -50,6 +50,8 @@ function bindTabs() {
     custom.from = f; custom.to = t; render();
   };
 }
+const nav = cur => `<div class="nav"><button data-go="" class="${cur === '' ? 'on' : ''}">🏠 Dashboard</button><button data-go="overall" class="${cur === 'overall' ? 'on' : ''}">🏭 Overall Production</button></div>`;
+const bindNav = () => document.querySelectorAll('.nav [data-go]').forEach(b => { b.onclick = () => { location.hash = b.dataset.go ? '#/' + b.dataset.go : '#/'; }; });
 const kpi = (label, value, sub = '') => `<div class="kpi"><small>${esc(label)}</small><b>${value}</b>${sub ? `<em>${sub}</em>` : ''}</div>`;
 const fail = e => `<div class="note bad">${/relation|does not exist|permission|denied|42501|PGRST/i.test(e) ? 'No access or not set up for this app yet' : esc(e)}</div>`;
 
@@ -68,13 +70,13 @@ function headline(a, r) {
 async function home() {
   const live = APPS.filter(a => !a.link), rng = range(period);
   app.innerHTML = `${topbar('Master ERP', `Signed in as ${esc(user)}`)}
-    <div class="wrap">${tabs()}
+    <div class="wrap">${nav('')}${tabs()}
     <div class="card"><h2>Factory overview · ${rng.label}</h2><div class="kpis" id="ov"><div class="empty">Loading…</div></div></div>
     <div class="grid">${APPS.map(a => `<div class="appcard" data-id="${a.id}" style="--c:${a.color}">
         <div class="ic">${a.icon}</div><div class="nm">${a.name}</div><div class="bl">${a.blurb}</div>
         <div class="hl" id="hl-${a.id}">${a.link ? '' : '<span class="dim">Loading…</span>'}</div>
         <div class="acts"><button class="btn sm" data-view="${a.id}">${a.link ? 'Open' : 'Summary'}</button><a class="btn sm ghost" href="${a.url}" target="_blank" rel="noopener">Open app ↗</a></div></div>`).join('')}</div></div>`;
-  bindTop(); bindTabs();
+  bindTop(); bindTabs(); bindNav();
   document.querySelectorAll('[data-view]').forEach(b => { b.onclick = e => { e.stopPropagation(); const a = APPS.find(x => x.id === b.dataset.view); if (a.link) window.open(a.url, '_blank', 'noopener'); else location.hash = '#/' + a.id; }; });
   document.querySelectorAll('.appcard').forEach(c => { c.onclick = () => { const a = APPS.find(x => x.id === c.dataset.id); if (a.link) window.open(a.url, '_blank', 'noopener'); else location.hash = '#/' + a.id; }; });
   const res = await Promise.all(live.map(async a => [a, await load(a)]));
@@ -97,7 +99,24 @@ const bars = (days, field, fmt) => {
 };
 const table = (head, rows) => `<div class="tbl"><table><thead><tr>${head.map((h, i) => `<th class="${i ? 'r' : ''}">${h}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.map(r => `<tr>${r.map((c, i) => `<td class="${i ? 'r' : ''}">${c}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${head.length}" class="empty">Nothing in this period</td></tr>`}</tbody></table></div>`;
 
+async function overallPage() {
+  const rng = range(period);
+  app.innerHTML = `${topbar('🏭 Overall Production', rng.label)}<div class="wrap">${nav('overall')}${tabs()}<div id="body"><div class="empty">Loading…</div></div></div>`;
+  bindTop(); bindTabs(); bindNav();
+  const key = 'overall|' + period + (period === 'custom' ? custom.from + custom.to : '');
+  if (!cache.has(key)) cache.set(key, overall(rng).then(v => ({ ok: true, v }), e => ({ ok: false, e: e.message || String(e) })));
+  const r = await cache.get(key), body = document.getElementById('body');
+  if (!body) return;
+  if (!r.ok) { body.innerHTML = fail(r.e); return; }
+  const v = r.v, pct = v.m ? Math.round((v.done / v.m) * 100) : 0;
+  body.innerHTML = `<div class="kpis">${kpi('Total produced', inrShort(v.mValue), `${qty(v.m)} pcs moulded · counted once`)}${kpi('✅ Finished', inrShort(v.doneValue), `${qty(v.done)} pcs · ${pct}%`)}${kpi('⏳ Waiting in finishing', inrShort(v.pendValue), `${qty(v.pend)} pcs`)}</div>
+    <div class="card"><h2>Progress</h2><div class="prog"><i style="width:${pct}%"></i></div><small class="dim">${pct}% of what was moulded in this period is finished. Finishing done in this period in total (any batch): ${qty(v.fRange)} pcs.</small></div>
+    <div class="card"><h2>Product by product</h2>${table(['Product', 'Moulded', 'Finished', 'Waiting', 'Value (once)'], v.rows.map(x => [esc(x.name), qty(x.m), qty(x.done), x.pend ? `<b style="color:#b45309">${qty(x.pend)}</b>` : '0', inr(x.value)]))}
+    <small class="dim">Products are matched by name. Each piece is priced once, at its moulding selling price, however many stages it has passed. Finished pieces are matched oldest moulding first.</small></div>`;
+}
+
 async function detail(id) {
+  if (id === 'overall') return overallPage();
   const a = APPS.find(x => x.id === id);
   if (!a || a.link) { location.hash = '#/'; return; }
   const rng = range(period);
